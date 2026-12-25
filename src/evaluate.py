@@ -1,5 +1,7 @@
 """Retrieval evaluation: recall@k and MRR against a hand-labeled question set.
 
+Only retrieval is measured: no answer is generated, so no API key is needed.
+
 Create eval_set.json like:
 [
   {"question": "First-line therapy for stage 2 hypertension?",
@@ -13,7 +15,29 @@ Usage:
 import argparse
 import json
 
-from .rag import ClinicalRAG
+
+def score(eval_set: list[dict], retrieve, k: int) -> dict:
+    """Recall@k and MRR of `retrieve(question, k)` over a labelled set.
+
+    A question counts as a hit when any of its relevant (source, page) pairs is
+    among the top k results; its reciprocal rank is 1 / rank of the first such
+    result, or 0 when none is retrieved.
+    """
+    if not eval_set:
+        raise ValueError("the eval set is empty")
+    hits_at_k, reciprocal_ranks = 0, []
+    for item in eval_set:
+        relevant = {(r["source"], r["page"]) for r in item["relevant"]}
+        if not relevant:
+            raise ValueError(f"no relevant pages listed for: {item['question']!r}")
+        results = retrieve(item["question"], k)[:k]
+        rank = next((i + 1 for i, h in enumerate(results)
+                     if (h.source, h.page) in relevant), None)
+        if rank is not None:
+            hits_at_k += 1
+        reciprocal_ranks.append(0.0 if rank is None else 1 / rank)
+    n = len(eval_set)
+    return {"questions": n, "recall_at_k": hits_at_k / n, "mrr": sum(reciprocal_ranks) / n}
 
 
 def main():
@@ -23,25 +47,16 @@ def main():
     p.add_argument("--k", type=int, default=6)
     args = p.parse_args()
 
+    from .rag import ClinicalRAG
+
     rag = ClinicalRAG(args.index)
-    eval_set = json.load(open(args.eval_set))
+    with open(args.eval_set) as f:
+        eval_set = json.load(f)
 
-    hits_at_k, reciprocal_ranks = 0, []
-    for item in eval_set:
-        results = rag.retrieve(item["question"], k=args.k)
-        relevant = {(r["source"], r["page"]) for r in item["relevant"]}
-        rank = next((i + 1 for i, h in enumerate(results)
-                     if (h.source, h.page) in relevant), None)
-        if rank is not None:
-            hits_at_k += 1
-            reciprocal_ranks.append(1 / rank)
-        else:
-            reciprocal_ranks.append(0.0)
-
-    n = len(eval_set)
-    print(f"Questions: {n}")
-    print(f"Recall@{args.k}: {hits_at_k / n:.3f}")
-    print(f"MRR: {sum(reciprocal_ranks) / n:.3f}")
+    result = score(eval_set, rag.retrieve, args.k)
+    print(f"Questions: {result['questions']}")
+    print(f"Recall@{args.k}: {result['recall_at_k']:.3f}")
+    print(f"MRR: {result['mrr']:.3f}")
 
 
 if __name__ == "__main__":

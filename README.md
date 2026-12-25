@@ -24,17 +24,37 @@ Sentence-Transformers embeddings (all-MiniLM-L6-v2) → FAISS cosine index → C
 
 ```bash
 pip install -r requirements.txt
-export ANTHROPIC_API_KEY=sk-...
 
 # 1. Build the index from a folder of guideline PDFs
 python -m src.ingest --docs ./guidelines --index ./index
 
-# 2. Ask a question
+# 2. Ask a question (needs an API key)
+export ANTHROPIC_API_KEY=sk-...
 python -m src.rag --index ./index --question "First-line therapy for stage 2 hypertension?"
 
-# 3. Evaluate retrieval on a labeled set
+# 3. Evaluate retrieval on a labeled set (no API key needed)
 python -m src.evaluate --index ./index --eval-set eval_set.json
 ```
+
+## Evaluating retrieval
+
+`src/evaluate.py` measures only the retrieval step: whether the guideline pages that answer a question are among the `k` excerpts passed to the model. It generates no answers, makes no API call and needs no key. It does not judge whether an answer is correct or well cited.
+
+You write the labelled set yourself, one entry per question, listing every page that holds the answer:
+
+```json
+[
+  {"question": "First-line therapy for stage 2 hypertension?",
+   "relevant": [{"source": "aha-hypertension-2017.pdf", "page": 42}]}
+]
+```
+
+`source` is the PDF file name and `page` is the page's position in the PDF counted from 1, as `src.ingest` stores it. This can differ from the number printed on the page when a guideline has front matter. For each question the script takes the top `k` results (`--k`, default 6, the same default the answer step uses) and prints:
+
+- **Recall@k**: the share of questions with at least one relevant page in the top `k`.
+- **MRR**: the mean of 1 / rank of the first relevant page, counting 0 when none is retrieved. 1.0 means the relevant page always came first.
+
+An empty set, or a question with no relevant pages listed, is refused rather than scored. No labelled set or scores ship with this repo: the numbers depend on the guidelines you index and the questions you write.
 
 ## Tests
 
@@ -42,14 +62,16 @@ python -m src.evaluate --index ./index --eval-set eval_set.json
 python -m unittest discover -s tests -v
 ```
 
-The 7 tests in `tests/test_rag.py` use a stub retriever and a stub API client, so they need no API key, no index, no network and no installed packages. They check:
+The 13 tests in `tests/` use a stub retriever and a stub API client, so they need no API key, no index, no network and no installed packages. They check:
 
 - that each excerpt is labelled `[source, p. N] (relevance x.xx)` and the model receives exactly that context;
 - that citations are read back from an answer;
 - that an answer citing a page that was not retrieved is flagged, and one citing only retrieved pages is not;
-- that a question with no retrieved excerpt gets the fixed refusal and the model is never called.
+- that a question with no retrieved excerpt gets the fixed refusal and the model is never called;
+- recall@k and MRR on a small hand-worked set, including the cut at `k`, and that an empty set is refused;
+- that retrieval and the no-evidence refusal work with the `anthropic` package unavailable, so evaluation never creates an API client.
 
-They do not run FAISS or the embedding model, and they say nothing about retrieval quality, which `src/evaluate.py` measures on a labelled set. CI runs them on every push.
+They do not run FAISS or the embedding model, and they say nothing about retrieval quality on real guidelines, which `src/evaluate.py` measures on your labelled set. CI runs them on every push.
 
 ## Structure
 
@@ -59,7 +81,8 @@ src/
   rag.py       # Retrieval + cited answer generation
   evaluate.py  # recall@k, MRR
 tests/
-  test_rag.py  # citation format, citation check, no-evidence refusal (stubs, no API)
+  test_rag.py       # citation format, citation check, no-evidence refusal (stubs, no API)
+  test_evaluate.py  # recall@k and MRR, retrieval without an API client
 ```
 
 ## Notes

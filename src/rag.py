@@ -49,9 +49,11 @@ def cited_pages(text: str) -> set[tuple[str, int]]:
 class ClinicalRAG:
     """Retrieve guideline excerpts and ask the model for a cited answer.
 
-    With `index_dir` it loads the FAISS index, the embedding model and the API
-    client. Tests pass `retriever` (a function of question and k returning Hits)
-    and `client` instead, so nothing is downloaded and no API call is made.
+    With `index_dir` it loads the FAISS index and the embedding model. The API
+    client is created only when an answer is generated, so retrieval alone
+    (src/evaluate.py) needs no API key. Tests pass `retriever` (a function of
+    question and k returning Hits) and `client` instead, so nothing is
+    downloaded and no API call is made.
     """
 
     def __init__(self, index_dir: str | None = None, *, retriever=None, client=None):
@@ -66,10 +68,14 @@ class ClinicalRAG:
             self.index = faiss.read_index(str(idx / "chunks.faiss"))
             self.records = json.load(open(idx / "records.json"))
             self.embedder = SentenceTransformer(EMBED_MODEL)
-        if client is None:
+        self._client = client
+
+    @property
+    def client(self):
+        if self._client is None:
             from anthropic import Anthropic
-            client = Anthropic()
-        self.client = client
+            self._client = Anthropic()
+        return self._client
 
     def retrieve(self, question: str, k: int = 6) -> list[Hit]:
         if self._retriever is not None:
